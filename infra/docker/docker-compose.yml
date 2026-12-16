@@ -1,0 +1,63 @@
+# ObserveX local development stack.
+# Run from the repo root:  docker compose -f infra/docker/docker-compose.yml up -d
+# Stop:                    docker compose -f infra/docker/docker-compose.yml down
+# Stop and wipe data:      docker compose -f infra/docker/docker-compose.yml down -v
+
+name: observex # prefix for container, network and volume names
+
+services:
+  # Platform metadata: users, orgs, projects, API keys. No telemetry here.
+  postgres:
+    image: postgres:16-alpine # pinned major version; alpine = small image
+    environment:
+      # ${VAR:-default} reads VAR from your shell or a .env file, else uses the default.
+      POSTGRES_USER: ${POSTGRES_USER:-observex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-observex}
+      POSTGRES_DB: ${POSTGRES_DB:-observex}
+    ports:
+      - "5432:5432" # host:container, so apps on your Mac can connect to localhost:5432
+    volumes:
+      - postgres-data:/var/lib/postgresql/data # named volume: data survives restarts
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-observex} -d ${POSTGRES_DB:-observex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    env_file:
+      - ../../.env
+
+  # Queue between ingestion and worker, via Redis Streams.
+  redis:
+    image: redis:7-alpine
+    # appendonly = persist every write to disk, so queued telemetry survives a restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Log storage. Multi-tenant (auth_enabled: true), config in infra/loki/.
+  loki:
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki-config.yaml"]
+    ports:
+      - "3100:3100" # HTTP API: push at /loki/api/v1/push, query at /loki/api/v1/query_range
+    volumes:
+      - ../loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro # bind mount, read-only
+      - loki-data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3100/ready | grep -q ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 15s # Loki needs a moment before /ready answers
+
+volumes:
+  postgres-data:
+  redis-data:
+  loki-data:
